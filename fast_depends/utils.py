@@ -166,9 +166,11 @@ def get_typed_annotation(
         )
 
     if get_origin(annotation) is Annotated and (args := get_args(annotation)):
+        # Only the first argument is a type. The rest is metadata, which can be
+        # any object, a plain string included, so it is kept as it is.
         solved_args = [
-            get_typed_annotation(x, globalns, locals, type_params=type_params)
-            for x in args
+            get_typed_annotation(args[0], globalns, locals, type_params=type_params),
+            *args[1:],
         ]
 
         annotation.__origin__, annotation.__metadata__ = (

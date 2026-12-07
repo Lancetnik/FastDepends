@@ -125,7 +125,7 @@ def test_annotated_string_metadata_is_not_evaluated() -> None:
     ) -> int:
         return a + b
 
-    assert some_func("1", 2) == 3
+    assert some_func(1, 2) == 3
     assert not _evaluated
 
 

@@ -107,6 +107,28 @@ def test_depends_annotated_type_str() -> None:
     assert another_func(3) == 6
 
 
+def _record_evaluation() -> int:
+    _evaluated.append(True)
+    return 0
+
+
+_evaluated: list[bool] = []
+
+
+def test_annotated_string_metadata_is_not_evaluated() -> None:
+    _evaluated.clear()
+
+    @inject
+    def some_func(
+        a: Annotated[int, "The first number"],
+        b: Annotated[int, "_record_evaluation()"],
+    ) -> int:
+        return a + b
+
+    assert some_func(1, 2) == 3
+    assert not _evaluated
+
+
 def test_cache() -> None:
     mock = Mock()
 

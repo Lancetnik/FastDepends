@@ -121,10 +121,10 @@ class CallModel:
 
     def _solve(
         self,
-        /,
-        *args: tuple[Any, ...],
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
         cache_dependencies: dict[Callable[..., Any], Any],
-        **kwargs: dict[str, Any],
+        embed: bool,
     ) -> Generator[
         tuple[
             tuple[Any, ...],
@@ -135,6 +135,25 @@ class CallModel:
     ]:
         if self.use_cache and self.call in cache_dependencies:
             return cache_dependencies[self.call]
+
+        kwargs = kwargs.copy()
+        if (
+            embed
+            and args
+            and self.params
+            and self.params[0].kind
+            in (Parameter.POSITIONAL_OR_KEYWORD, Parameter.KEYWORD_ONLY)
+        ):
+            # Consume the body even when a keyword overrides its value.
+            name = self.params[0].field_name
+            alias = name
+            if self.serializer is not None and self.alias_arguments:
+                aliases = zip(self.serializer.options, self.alias_arguments, strict=False)
+                alias = dict(aliases).get(name, name)
+            if name != alias and name in kwargs:
+                kwargs[alias] = kwargs.pop(name)
+            kwargs.setdefault(alias, args[0])
+            args = args[1:]
 
         kw: dict[str, Any] = {}
         for arg in self.keyword_args:
@@ -217,11 +236,27 @@ class CallModel:
         dependency_provider: "Provider | None" = None,
         **kwargs: dict[str, Any],
     ) -> Any:
-        cast_gen = self._solve(
-            *args,
+        return self._solve_sync(
+            args,
+            kwargs,
+            stack=stack,
             cache_dependencies=cache_dependencies,
-            **kwargs,
+            nested=nested,
+            dependency_provider=dependency_provider,
         )
+
+    def _solve_sync(
+        self,
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+        *,
+        stack: ExitStack,
+        cache_dependencies: dict[Callable[..., Any], Any],
+        nested: bool = False,
+        dependency_provider: "Provider | None" = None,
+        embed: bool = False,
+    ) -> Any:
+        cast_gen = self._solve(args, kwargs, cache_dependencies, embed)
         try:
             args, kwargs = next(cast_gen)
         except StopIteration as e:
@@ -234,22 +269,24 @@ class CallModel:
             provider = self.dependency_provider
 
         for dep in map(provider.get_dependant, self.extra_dependencies):
-            dep.solve(
-                *args,
+            dep._solve_sync(
+                args,
+                kwargs,
                 stack=stack,
                 cache_dependencies=cache_dependencies,
                 nested=True,
-                **kwargs,
+                embed=embed,
             )
 
         for dep_arg, dep_key in self.dependencies.items():
             if dep_arg not in kwargs:
-                kwargs[dep_arg] = provider.get_dependant(dep_key).solve(
-                    *args,
+                kwargs[dep_arg] = provider.get_dependant(dep_key)._solve_sync(
+                    args,
+                    kwargs,
                     stack=stack,
                     cache_dependencies=cache_dependencies,
                     nested=True,
-                    **kwargs,
+                    embed=embed,
                 )
 
         if self.custom_fields:
@@ -262,12 +299,7 @@ class CallModel:
         final_args, final_kwargs = cast_gen.send(kwargs)
 
         if self.is_generator and nested:
-            response = solve_generator_sync(
-                *final_args,
-                call=self.call,
-                stack=stack,
-                **final_kwargs,
-            )
+            response = solve_generator_sync(self.call, stack, *final_args, **final_kwargs)
 
         else:
             response = self.call(*final_args, **final_kwargs)
@@ -295,11 +327,27 @@ class CallModel:
         dependency_provider: "Provider | None" = None,
         **kwargs: dict[str, Any],
     ) -> Any:
-        cast_gen = self._solve(
-            *args,
+        return await self._solve_async(
+            args,
+            kwargs,
+            stack=stack,
             cache_dependencies=cache_dependencies,
-            **kwargs,
+            nested=nested,
+            dependency_provider=dependency_provider,
         )
+
+    async def _solve_async(
+        self,
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+        *,
+        stack: AsyncExitStack,
+        cache_dependencies: dict[Callable[..., Any], Any],
+        nested: bool = False,
+        dependency_provider: "Provider | None" = None,
+        embed: bool = False,
+    ) -> Any:
+        cast_gen = self._solve(args, kwargs, cache_dependencies, embed)
         try:
             args, kwargs = next(cast_gen)
         except StopIteration as e:
@@ -313,22 +361,24 @@ class CallModel:
 
         for dep in map(provider.get_dependant, self.extra_dependencies):
             # TODO: run concurrently
-            await dep.asolve(
-                *args,
+            await dep._solve_async(
+                args,
+                kwargs,
                 stack=stack,
                 cache_dependencies=cache_dependencies,
                 nested=True,
-                **kwargs,
+                embed=embed,
             )
 
         for dep_arg, dep_key in self.dependencies.items():
             if dep_arg not in kwargs:
-                kwargs[dep_arg] = await provider.get_dependant(dep_key).asolve(
-                    *args,
+                kwargs[dep_arg] = await provider.get_dependant(dep_key)._solve_async(
+                    args,
+                    kwargs,
                     stack=stack,
                     cache_dependencies=cache_dependencies,
                     nested=True,
-                    **kwargs,
+                    embed=embed,
                 )
 
         if self.custom_fields:
@@ -358,10 +408,7 @@ class CallModel:
 
         if self.is_generator and nested:
             response = await solve_generator_async(
-                *final_args,
-                call=self.call,
-                stack=stack,
-                **final_kwargs,
+                self.call, stack, *final_args, **final_kwargs
             )
         else:
             response = await run_async(self.call, *final_args, **final_kwargs)

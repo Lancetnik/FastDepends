@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from fast_depends.utils import run_async
 
 if TYPE_CHECKING:
+    from fast_depends.dependencies.provider import Provider
+
     from .model import CallModel
 
 
@@ -114,12 +116,17 @@ def prepare_json_call(model: "CallModel", embed: bool) -> Callable[..., Any] | N
             data: bytes | None,
             /,
             *,
+            dependency_provider: "Provider | None" = None,
             load_arguments: ArgumentLoader | None = None,
             **kwargs: Any,
         ) -> Any:
             cache: dict[Callable[..., Any], Any]
             values: dict[str, Any]
-            if data is not None and (prepared := native(data, kwargs)) is not None:
+            if (
+                data is not None
+                and dependency_provider is None
+                and (prepared := native(data, kwargs)) is not None
+            ):
                 if direct:
                     return model._cast_response(
                         await run_async(model.call, **prepared.decoder(data))
@@ -135,8 +142,13 @@ def prepare_json_call(model: "CallModel", embed: bool) -> Callable[..., Any] | N
                 args, values = await loaded if isawaitable(loaded) else loaded
                 cache = {}
             async with AsyncExitStack() as stack:
-                return await model.asolve(
-                    *args, stack=stack, cache_dependencies=cache, **(kwargs | values)
+                return await model._solve_async(
+                    args,
+                    values | kwargs if embed else kwargs | values,
+                    stack=stack,
+                    cache_dependencies=cache,
+                    dependency_provider=dependency_provider,
+                    embed=embed,
                 )
 
         return async_invoke
@@ -145,12 +157,17 @@ def prepare_json_call(model: "CallModel", embed: bool) -> Callable[..., Any] | N
         data: bytes | None,
         /,
         *,
+        dependency_provider: "Provider | None" = None,
         load_arguments: Callable[[], Arguments] | None = None,
         **kwargs: Any,
     ) -> Any:
         cache: dict[Callable[..., Any], Any]
         values: dict[str, Any]
-        if data is not None and (prepared := native(data, kwargs)) is not None:
+        if (
+            data is not None
+            and dependency_provider is None
+            and (prepared := native(data, kwargs)) is not None
+        ):
             if direct:
                 return model._cast_response(model.call(**prepared.decoder(data)))
             cache = JSONInput(prepared.models[-1], prepared.decoder, data)
@@ -163,8 +180,13 @@ def prepare_json_call(model: "CallModel", embed: bool) -> Callable[..., Any] | N
             )
             cache = {}
         with ExitStack() as stack:
-            return model.solve(
-                *args, stack=stack, cache_dependencies=cache, **(kwargs | values)
+            return model._solve_sync(
+                args,
+                values | kwargs if embed else kwargs | values,
+                stack=stack,
+                cache_dependencies=cache,
+                dependency_provider=dependency_provider,
+                embed=embed,
             )
 
     return invoke

@@ -1,4 +1,6 @@
 import json
+from collections.abc import Iterator
+from functools import wraps
 from typing import Any
 
 import anyio
@@ -234,3 +236,70 @@ def test_syntax_errors_precede_dependencies(provider: Provider) -> None:
     assert invoke is not None
     with pytest.raises(json.JSONDecodeError):
         invoke(b"?")
+
+
+@pytest.fixture(params=["none", "pydantic", "msgspec"])
+def json_serializer(request: pytest.FixtureRequest) -> Any:
+    if request.param == "pydantic":
+        return pytest.importorskip("fast_depends.pydantic").PydanticSerializer()
+    if request.param == "msgspec":
+        return pytest.importorskip("fast_depends.msgspec").MsgSpecSerializer()
+    return None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("is_sync", [True, False])
+async def test_json_fields_do_not_override_solver_options(
+    provider: Provider, json_serializer: Any, is_sync: bool
+) -> None:
+    def dependency(stack: int) -> int:
+        raise AssertionError("the explicit provider must take precedence")
+
+    def replacement(stack: int) -> Iterator[int]:
+        yield stack + 1
+
+    def handler(
+        dependency_provider: int,
+        cache_dependencies: int,
+        nested: int,
+        result: int = Depends(dependency),
+    ) -> int:
+        return dependency_provider + cache_dependencies + nested + result
+
+    @wraps(handler)
+    async def async_handler(**kwargs: Any) -> Any:
+        return handler(**kwargs)
+
+    invoke = build_call_model(
+        handler if is_sync else async_handler,
+        dependency_provider=provider,
+        serializer_cls=json_serializer,
+    ).prepare_json_call()
+    assert invoke is not None
+    overlay = Provider()
+    overlay.override(dependency, replacement)
+    data = b'{"stack":35,"dependency_provider":1,"cache_dependencies":2,"nested":3}'
+    result = invoke(data, dependency_provider=overlay)
+    assert (result if is_sync else await result) == 42
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("is_sync", [True, False])
+async def test_overridden_embedded_body_does_not_fill_next_parameter(
+    provider: Provider, json_serializer: Any, is_sync: bool
+) -> None:
+    def handler(body: int, limit: int = 10) -> tuple[int, int]:
+        return body, limit
+
+    @wraps(handler)
+    async def async_handler(**kwargs: Any) -> Any:
+        return handler(**kwargs)
+
+    invoke = build_call_model(
+        handler if is_sync else async_handler,
+        dependency_provider=provider,
+        serializer_cls=json_serializer,
+    ).prepare_json_call(embed=True)
+    assert invoke is not None
+    result = invoke(b"1", body=2)
+    assert (result if is_sync else await result) == (2, 10)

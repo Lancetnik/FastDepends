@@ -38,7 +38,10 @@ returns `(args, kwargs)`; async calls also accept an awaitable result. With byte
 it runs only on the Python-argument path, before dependencies or fields. Changes to the
 prepared dependency chain or supplied keywords select that path. Without a callback,
 that path uses stdlib JSON decoding. In named mode, body fields override supplied
-keywords; with `embed=True`, keywords override positional body values.
+keywords. With `embed=True`, a keyword overrides the body without shifting it
+to the next parameter. Cached bodies use the same input alias as JSON bytes.
+A JSON field named `dependency_provider` is a handler argument. Only the
+`dependency_provider` keyword passed to the prepared call sets the provider.
 
 `prepare_json_call()` returns `None` for a generator root or root body parameters
 that are positional-only or variadic.

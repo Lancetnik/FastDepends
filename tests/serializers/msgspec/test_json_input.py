@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from functools import partial
+from functools import partial, wraps
 from inspect import Parameter
 from typing import Annotated, Any
 
@@ -381,3 +381,35 @@ def test_variadic_dependency_keeps_object_solving(
     invoke = build_model(handler).prepare_json_call(embed=True)
     assert invoke is not None
     assert invoke(b"42") == 42
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("is_sync", [True, False])
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize(
+    "field", [msgspec.field(name="external"), msgspec.field(name="external", default=0)]
+)
+async def test_cached_embedded_alias(
+    build_model: Callable[..., CallModel], is_sync: bool, nested: bool, field: Any
+) -> None:
+    def consumer(value: int = field) -> int:
+        return value
+
+    def handler(result: int = Depends(consumer)) -> int:
+        return result
+
+    target = handler if nested else consumer
+
+    @wraps(target)
+    async def async_handler(**kwargs: Any) -> int:
+        return target(**kwargs)
+
+    model = build_model(target if is_sync else async_handler)
+    invoke = model.prepare_json_call(embed=True)
+    assert invoke is not None
+    direct = invoke(b"42")
+    assert (direct if is_sync else await direct) == 42
+    cached = invoke(None, load_arguments=Loader())
+    assert (cached if is_sync else await cached) == 42
+    overridden = invoke(b"42", value=43)
+    assert (overridden if is_sync else await overridden) == 43

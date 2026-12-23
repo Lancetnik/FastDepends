@@ -76,7 +76,7 @@ test = [
 
 lint = [
     "mypy==2.4.1",
-    "ruff==0.17.6",
+    "ruff==0.17.7",
     "codespell==2.4.3",
 ]
 

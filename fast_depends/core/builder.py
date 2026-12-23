@@ -207,7 +207,7 @@ def build_call_model(
                 base_type, *metadata = get_args(schema_annotation)
                 metadata = [m for m in metadata if not isinstance(m, CustomField)]
                 schema_annotation = (
-                    Annotated[(base_type, *metadata)] if metadata else base_type
+                    Annotated[(base_type,) + tuple(metadata)] if metadata else base_type
                 )
             schema_custom_fields.append(
                 OptionItem(

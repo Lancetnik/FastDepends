@@ -76,9 +76,10 @@ async def run_in_threadpool(
 
 
 async def solve_generator_async(
-    *sub_args: Any,
     call: Callable[..., Any],
     stack: AsyncExitStack,
+    /,
+    *sub_args: Any,
     **sub_values: Any,
 ) -> Any:
     if is_gen_callable(call):
@@ -89,9 +90,10 @@ async def solve_generator_async(
 
 
 def solve_generator_sync(
-    *sub_args: Any,
     call: Callable[..., Any],
     stack: ExitStack,
+    /,
+    *sub_args: Any,
     **sub_values: Any,
 ) -> Any:
     cm = contextmanager(call)(*sub_args, **sub_values)

@@ -2,7 +2,8 @@ import inspect
 import re
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from typing import Any, TypeVar
+from types import UnionType
+from typing import Annotated, Any, TypeVar, Union, get_args, get_origin
 
 import msgspec
 
@@ -11,6 +12,9 @@ from fast_depends.library.serializer import (
     OptionItem,
     SerializerProto,
     _ResponseSchemaSerializer,
+)
+from fast_depends.library.serializer import (
+    Serializer as Serializer,
 )
 
 T = TypeVar("T")
@@ -70,6 +74,31 @@ class MsgSpecSerializer(SerializerProto):
         return msgspec.json.encode(message)
 
 
+def _raw_bytes_schema(annotation: Any, schema: dict[str, Any]) -> None:
+    # Only root bytes bypass JSON encoding. Nested bytes and bytearray still
+    # use Msgspec's base64 representation, including its length constraints.
+    base, *metadata = (
+        get_args(annotation) if get_origin(annotation) is Annotated else (annotation,)
+    )
+    if get_origin(base) in (Union, UnionType):
+        for member in get_args(base):
+            _raw_bytes_schema(member, schema)
+    elif base is bytes:
+        # Msgspec allows only one string-like member per union. Its position
+        # in anyOf need not match the order of the annotation's arguments.
+        for choice in schema.get("anyOf", (schema,)):
+            if choice.get("contentEncoding") != "base64":
+                continue
+            del choice["contentEncoding"]
+            choice["format"] = "binary"
+            for item in metadata:
+                if isinstance(item, msgspec.Meta):
+                    if item.min_length is not None:
+                        choice["minLength"] = item.min_length
+                    if item.max_length is not None:
+                        choice["maxLength"] = item.max_length
+
+
 class _MsgSpecSerializer(_ResponseSchemaSerializer):
     __slots__ = (
         "aliases",
@@ -122,6 +151,7 @@ class _MsgSpecSerializer(_ResponseSchemaSerializer):
 
     def _type_schema(self, annotation: Any) -> dict[str, Any]:
         schema: dict[str, Any] = msgspec.json.schema(annotation)
+        _raw_bytes_schema(annotation, schema)
         return schema
 
     def get_aliases(self) -> tuple[str, ...]:

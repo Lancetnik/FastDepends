@@ -70,9 +70,18 @@ def build_call_model(
         )
 
     typed_params, return_annotation = get_typed_signature(call)
+    schema_annotation = return_annotation
     if (is_call_generator := is_gen_callable(call) or is_async_gen_callable(call)) and (
         return_args := get_args(return_annotation)
     ):
+        # Keep the 3.x validator's argument unchanged. Metadata on an iterator
+        # describes the container, not the individual values it yields.
+        if get_origin(return_annotation) is Annotated:
+            schema_annotation = next(
+                iter(get_args(return_args[0])), inspect.Parameter.empty
+            )
+        else:
+            schema_annotation = return_args[0]
         return_annotation = return_args[0]
 
     class_fields: list[OptionItem] = []
@@ -253,8 +262,10 @@ def build_call_model(
             if serialize_result
             else inspect.Parameter.empty,
         )
-        if not serialize_result and isinstance(serializer, _ResponseSchemaSerializer):
-            serializer._response_schema_type = return_annotation
+        if isinstance(serializer, _ResponseSchemaSerializer) and (
+            not serialize_result or schema_annotation is not return_annotation
+        ):
+            serializer._set_response_annotation(schema_annotation)
 
     solved_extra_dependencies: list[Key] = []
     for dep in extra_dependencies:

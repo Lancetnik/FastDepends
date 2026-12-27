@@ -38,7 +38,14 @@ may be a `$ref`.
   returned value. Inspecting it does not enable validation or change encoding.
 * FastDepends 3.x uses generic encoding. For example, Pydantic 2 models carry
   their own serializers, but a `PlainSerializer` attached only to an `int`
-  return annotation does not turn the encoded integer into a string.
+  return annotation does not turn the encoded integer into a string. Factory
+  `ser_json_*` settings do not configure the generic encoder. Top-level `bytes`
+  pass through unchanged (`format: binary`); nested bytes use the backend's
+  JSON representation.
 * Unsupported types can raise a backend error when you request the schema.
+  Pydantic 1 can replace a standard-library dataclass's constructor while
+  building a model. Inspection raises `TypeError` for such unprocessed
+  dataclasses, including nested ones, rather than modifying application code.
+  Use a Pydantic model, Pydantic 2 or Msgspec for those schemas.
   Custom serializers that don't implement this method raise `NotImplementedError`.
   Without a serializer, `call.serializer` is `None`.

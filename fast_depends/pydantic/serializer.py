@@ -12,18 +12,26 @@ from fast_depends.library.serializer import (
     SerializerProto,
     _ResponseSchemaSerializer,
 )
+from fast_depends.library.serializer import (
+    Serializer as Serializer,
+)
 from fast_depends.pydantic._compat import (
     PYDANTIC_V2,
     BaseModel,
     ConfigDict,
-    PydanticUserError,
-    TypeAdapter,
     create_model,
     dump_json,
     get_aliases,
     get_config_base,
     get_model_fields,
+    get_type_adapter,
     type_schema,
+)
+from fast_depends.pydantic._compat import (
+    PydanticUserError as PydanticUserError,
+)
+from fast_depends.pydantic._compat import (
+    TypeAdapter as TypeAdapter,
 )
 
 
@@ -162,11 +170,8 @@ class _PydanticSerializerWithResponse(_PydanticSerializer):
                 response_callback = response_type.validate
 
         elif PYDANTIC_V2:
-            try:
-                response_pydantic_type = TypeAdapter(response_type, config=self.config)
-            except PydanticUserError:
-                response_pydantic_type = TypeAdapter(response_type)
-            response_callback = response_pydantic_type.validate_python
+            adapter = get_type_adapter(response_type, self.config)
+            response_callback = adapter.validate_python
 
         if response_callback is None and not PYDANTIC_V2:
             response_model = create_model(  # type: ignore[call-overload]
@@ -175,8 +180,10 @@ class _PydanticSerializerWithResponse(_PydanticSerializer):
                 r=(response_type or Any, ...),
             )
 
-            def response_callback(x: Any) -> Any:
+            def validate_response(x: Any) -> Any:
                 return response_model(r=x).r  # type: ignore[attr-defined]
+
+            response_callback = validate_response
 
         assert response_callback
         self.response_callback = response_callback

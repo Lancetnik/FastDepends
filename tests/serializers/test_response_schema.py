@@ -1,12 +1,14 @@
 from collections.abc import Callable, Iterator
+from copy import deepcopy
 from inspect import Parameter
-from typing import Any
+from threading import Lock
+from typing import Annotated, Any
 
 import pytest
 from dirty_equals import IsPartialDict
 
-from fast_depends import Provider, inject
-from fast_depends.core import build_call_model
+from fast_depends import Provider, ValidationError, inject
+from fast_depends.core import CallModel, build_call_model
 from fast_depends.library.serializer import SerializerProto
 from tests.library.test_serializer import EchoSerializerFactory
 from tests.marks import HAS_PYDANTIC, msgspec, pydantic
@@ -58,11 +60,13 @@ def test_inspection_does_not_change_runtime(
 
 @pytest.mark.parametrize("validate", [True, False])
 def test_missing_and_explicit_none(factory: SerializerProto, validate: bool) -> None:
-    def unknown(): ...  # type: ignore[no-untyped-def]
+    def unknown():  # type: ignore[no-untyped-def]
+        return 5
 
-    def nothing() -> None: ...
+    def nothing() -> None:
+        return 5  # type: ignore[return-value]
 
-    def schema(fn: Callable[[], Any]) -> dict[str, Any] | None:
+    def inspect_and_run(fn: Callable[[], Any], expected: Any) -> Any:
         call = build_call_model(
             fn,
             dependency_provider=Provider(),
@@ -70,15 +74,59 @@ def test_missing_and_explicit_none(factory: SerializerProto, validate: bool) -> 
             serialize_result=validate,
         )
         assert call.serializer is not None
-        return call.serializer.get_response_schema()
+        assert call.serializer.get_response_schema() == expected
+        return inject(serializer_cls=factory)(fn, model=call)()
 
-    assert schema(nothing) == IsPartialDict(type="null")
-    assert schema(unknown) is None
+    assert inspect_and_run(unknown, None) == 5
+    legacy_none = False
+    if HAS_PYDANTIC:
+        from fast_depends.pydantic import PydanticSerializer
+        from fast_depends.pydantic._compat import PYDANTIC_V2
+
+        legacy_none = isinstance(factory, PydanticSerializer) and not PYDANTIC_V2
+    null = IsPartialDict(type="null")
+    if validate and not legacy_none:
+        with pytest.raises(ValidationError):
+            inspect_and_run(nothing, null)
+    else:
+        assert inspect_and_run(nothing, null) == 5
 
 
-def test_generator_describes_yielded_value(factory: SerializerProto) -> None:
-    def handler() -> Iterator[int]:
-        yield 1
+def test_decorator_inspects_unchecked_results(factory: SerializerProto) -> None:
+    schemas = []
+    raw: Any = "1"
+
+    def inspect_model(call: CallModel) -> CallModel:
+        assert call.serializer is not None
+        schemas.append(call.serializer.get_response_schema())
+        return call
+
+    decorate = inject(serializer_cls=factory, cast_result=False, wrap_model=inspect_model)
+
+    @decorate
+    def handler() -> int:
+        return raw  # type: ignore[no-any-return]
+
+    @decorate
+    def stream() -> Iterator[int]:
+        yield raw
+
+    @decorate
+    def annotated() -> Annotated[Iterator[int], 42]:
+        yield raw
+
+    assert schemas == [IsPartialDict(type="integer")] * 3
+    assert handler() == "1"
+    assert list(stream()) == list(annotated()) == ["1"]
+
+
+def test_copy_preserves_annotation_without_copying_metadata(
+    factory: SerializerProto,
+) -> None:
+    lock = Lock()
+
+    def handler() -> Annotated[int, lock]:
+        raise AssertionError
 
     call = build_call_model(
         handler,
@@ -86,9 +134,11 @@ def test_generator_describes_yielded_value(factory: SerializerProto) -> None:
         serializer_cls=factory,
         serialize_result=False,
     )
-    assert call.serializer is not None
-    assert call.serializer.get_response_schema() == IsPartialDict(type="integer")
-    assert list(handler()) == [1]
+    clone = deepcopy(call)
+    assert clone.serializer is not None and call.serializer is not None
+    assert clone.serializer is not call.serializer
+    assert clone.serializer.response_option is not call.serializer.response_option
+    assert clone.serializer.get_response_schema() == IsPartialDict(type="integer")
 
 
 def test_standalone_serializer(factory: SerializerProto) -> None:

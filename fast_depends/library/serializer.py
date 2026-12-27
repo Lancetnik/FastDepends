@@ -1,6 +1,7 @@
 import inspect
 import json
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 
@@ -69,9 +70,19 @@ class Serializer(ABC):
         return value
 
 
+@dataclass(frozen=True, slots=True)
+class _ResponseAnnotation:
+    value: Any
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> "_ResponseAnnotation":
+        # Like the function itself, annotation metadata can own non-copyable
+        # state (e.g. a bound validator with a lock). Only share this reference.
+        return self
+
+
 class _ResponseSchemaSerializer(Serializer):
     def __init__(self, *, name: str, options: list[OptionItem], response_type: Any):
-        self._response_schema_type = response_type
+        self._set_response_annotation(response_type)
         # Keep the 3.x runtime option unchanged for serializers without validation.
         super().__init__(
             name=name,
@@ -81,10 +92,14 @@ class _ResponseSchemaSerializer(Serializer):
             else response_type,
         )
 
+    def _set_response_annotation(self, annotation: Any) -> None:
+        self._response_annotation = _ResponseAnnotation(annotation)
+
     def get_response_schema(self) -> dict[str, Any] | None:
-        if self._response_schema_type is inspect.Parameter.empty:
+        annotation = self._response_annotation.value
+        if annotation is inspect.Parameter.empty:
             return None
-        return self._type_schema(self._response_schema_type)
+        return self._type_schema(annotation)
 
     @abstractmethod
     def _type_schema(self, annotation: Any) -> dict[str, Any]: ...

@@ -1,6 +1,6 @@
 import json
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, create_model
 from pydantic.version import VERSION as PYDANTIC_VERSION
@@ -57,18 +57,41 @@ PYDANTIC_V2 = PYDANTIC_VERSION.startswith("2.")
 default_pydantic_config = {"arbitrary_types_allowed": True}
 
 # isort: off
-if PYDANTIC_V2:
+if TYPE_CHECKING or PYDANTIC_V2:
     from pydantic import ConfigDict, TypeAdapter
     from pydantic.fields import FieldInfo
     from pydantic.errors import PydanticUserError
     from pydantic.json_schema import GenerateJsonSchema, JsonSchemaValue
     from pydantic_core import to_json
 
+    def _generic_field(field: dict[str, Any]) -> dict[str, Any]:
+        # A plain dict/dataclass has no attached serializer to exclude fields.
+        return {
+            key: value
+            for key, value in field.items()
+            if not key.startswith("serialization_exclude")
+        }
+
     class _ResponseSchema(GenerateJsonSchema):
         """Describe generic encoding of validated values, without a TypeAdapter."""
 
         _model_serializer = False
         _generic_refs: frozenset[str] = frozenset()
+
+        @property
+        def _config(self) -> Any:
+            # Plain values reach to_json() without the adapter's or a
+            # TypedDict's ser_json_* settings. Models use their own encoder.
+            config = super()._config
+            if self._model_serializer or not config.config_dict:
+                return config
+            return type(config)(
+                {
+                    key: value
+                    for key, value in config.config_dict.items()
+                    if not key.startswith("ser_json_")
+                }
+            )
 
         def _get_alias_name(self, field: Any, name: str) -> str:
             if self._model_serializer:
@@ -97,21 +120,32 @@ if PYDANTIC_V2:
                 finally:
                     self._model_serializer = False
 
+            if schema["type"] == "typed-dict":
+                fields = {k: _generic_field(v) for k, v in schema["fields"].items()}
+                schema = {**schema, "fields": fields}
+            elif schema["type"] == "dataclass-args":
+                schema = {
+                    **schema,
+                    "fields": [_generic_field(v) for v in schema["fields"]],
+                }
+
             if schema["type"] == "definitions":
                 # Mutually recursive definitions may refer to a later entry.
                 self._generic_refs |= {
                     definition["ref"]
                     for definition in schema["definitions"]
-                    if definition["type"] in ("typed-dict", "dataclass")
-                    and not hasattr(definition.get("cls"), "__pydantic_serializer__")
+                    if not (
+                        definition["type"] in ("model", "dataclass")
+                        and hasattr(definition.get("cls"), "__pydantic_serializer__")
+                    )
                 }
 
-            if schema["type"] in ("typed-dict", "dataclass") and "ref" in schema:
+            if "ref" in schema:
                 schema = schema.copy()
                 ref = schema["ref"]
                 self._generic_refs |= {ref}
-                # The same type can also occur inside a model, whose serializer
-                # does apply aliases. Those schemas need distinct definitions.
+                # The same named type can also occur inside a model, whose
+                # serializer applies its own aliases and JSON formats.
                 schema["ref"] = self._generic_ref(ref)
             elif (
                 schema["type"] == "definition-ref"
@@ -130,10 +164,7 @@ if PYDANTIC_V2:
         return schema
 
     def type_schema(annotation: Any, config: ConfigDict) -> dict[str, Any]:
-        try:
-            adapter = TypeAdapter(annotation, config=config)
-        except PydanticUserError:
-            adapter = TypeAdapter(annotation)
+        adapter = get_type_adapter(annotation, config)
         schema: dict[str, Any] = adapter.json_schema(
             mode="serialization", schema_generator=_ResponseSchema
         )
@@ -145,7 +176,7 @@ if PYDANTIC_V2:
     def get_aliases(model: type[BaseModel]) -> tuple[str, ...]:
         return tuple(f.alias or name for name, f in get_model_fields(model).items())
 
-    def get_model_fields(model: type[BaseModel]) -> dict[str, FieldInfo]:
+    def get_model_fields(model: type[BaseModel] | BaseModel) -> dict[str, FieldInfo]:
         fields: dict[str, FieldInfo] | None = getattr(model, "__pydantic_fields__", None)
 
         if fields is not None:
@@ -159,6 +190,9 @@ if PYDANTIC_V2:
         return to_json(data)
 
 else:
+    from dataclasses import is_dataclass
+    from typing import Annotated, TypeVar, get_args, get_origin, get_type_hints
+    from typing_extensions import is_typeddict
     from pydantic.config import get_config, ConfigDict, BaseConfig
     from pydantic.fields import ModelField, FieldInfo
     from pydantic.json import pydantic_encoder
@@ -172,7 +206,36 @@ else:
     def model_schema(model: type[BaseModel]) -> dict[str, Any]:
         return model.schema()
 
+    def _check_dataclasses(annotation: Any, seen: set[int]) -> None:
+        # V1 installs validators on the original stdlib dataclass (including
+        # its __init__) even for a throwaway model. Never mutate user classes
+        # for inspection, not even temporarily or through a nested field.
+        if id(annotation) in seen:
+            return
+        seen.add(id(annotation))
+        if is_dataclass(annotation) and not hasattr(annotation, "__pydantic_model__"):
+            raise TypeError(
+                "Pydantic v1 cannot safely inspect stdlib dataclass responses"
+            )
+        if isinstance(annotation, TypeVar):
+            args = annotation.__constraints__ or (annotation.__bound__,)
+        elif hasattr(annotation, "__supertype__"):
+            args = (annotation.__supertype__,)
+        elif is_typeddict(annotation) or (
+            isinstance(annotation, type)
+            and issubclass(annotation, tuple)
+            and hasattr(annotation, "_fields")
+        ):
+            args = tuple(get_type_hints(annotation).values())
+        elif get_origin(annotation) is Annotated:
+            args = get_args(annotation)[:1]
+        else:
+            args = get_args(annotation)
+        for arg in args:
+            _check_dataclasses(arg, seen)
+
     def type_schema(annotation: Any, config: type[BaseConfig]) -> dict[str, Any]:  # type: ignore[misc]
+        _check_dataclasses(annotation, set())
         model: type[BaseModel] = create_model(  # type: ignore[call-overload]
             "ResponseModel",
             __config__=config,
@@ -189,3 +252,11 @@ else:
 
     def dump_json(data: Any) -> bytes:
         return json_dumps(data, default=pydantic_encoder)
+
+
+def get_type_adapter(annotation: Any, config: ConfigDict) -> "TypeAdapter[Any]":
+    # Model-like types own their config and reject an adapter-level override.
+    try:
+        return TypeAdapter(annotation, config=config)
+    except PydanticUserError:
+        return TypeAdapter(annotation)

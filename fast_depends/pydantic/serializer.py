@@ -7,18 +7,30 @@ from typing import Any
 from pydantic import ValidationError as PValidationError
 
 from fast_depends.exceptions import ValidationError
-from fast_depends.library.serializer import OptionItem, Serializer, SerializerProto
+from fast_depends.library.serializer import (
+    OptionItem,
+    SerializerProto,
+    _ResponseSchemaSerializer,
+)
+from fast_depends.library.serializer import (
+    Serializer as Serializer,
+)
 from fast_depends.pydantic._compat import (
     PYDANTIC_V2,
     BaseModel,
     ConfigDict,
-    PydanticUserError,
-    TypeAdapter,
     create_model,
     dump_json,
     get_aliases,
     get_config_base,
     get_model_fields,
+    get_type_adapter,
+)
+from fast_depends.pydantic._compat import (
+    PydanticUserError as PydanticUserError,
+)
+from fast_depends.pydantic._compat import (
+    TypeAdapter as TypeAdapter,
 )
 
 
@@ -79,7 +91,7 @@ class PydanticSerializer(SerializerProto):
         return dump_json(message)
 
 
-class _PydanticSerializer(Serializer):
+class _PydanticSerializer(_ResponseSchemaSerializer):
     __slots__ = (
         "model",
         "name",
@@ -93,7 +105,7 @@ class _PydanticSerializer(Serializer):
         *,
         name: str,
         options: list[OptionItem],
-        response_type: Any = None,
+        response_type: Any = inspect.Parameter.empty,
         pydantic_config: ConfigDict | None = None,
     ):
         class_options: dict[str, Any] = {
@@ -109,6 +121,18 @@ class _PydanticSerializer(Serializer):
         )
 
         super().__init__(name=name, options=options, response_type=response_type)
+
+    def get_response_schema(self) -> dict[str, Any] | None:
+        if not PYDANTIC_V2:
+            raise NotImplementedError(
+                "Response schema generation requires Pydantic v2 or Msgspec."
+            )
+        return super().get_response_schema()
+
+    def _type_schema(self, annotation: Any) -> dict[str, Any]:
+        from fast_depends.pydantic._compat import type_schema
+
+        return type_schema(annotation, self.config)
 
     def get_aliases(self) -> tuple[str, ...]:
         return get_aliases(self.model)
@@ -154,11 +178,8 @@ class _PydanticSerializerWithResponse(_PydanticSerializer):
                 response_callback = response_type.validate
 
         elif PYDANTIC_V2:
-            try:
-                response_pydantic_type = TypeAdapter(response_type, config=self.config)
-            except PydanticUserError:
-                response_pydantic_type = TypeAdapter(response_type)
-            response_callback = response_pydantic_type.validate_python
+            adapter = get_type_adapter(response_type, self.config)
+            response_callback = adapter.validate_python
 
         if response_callback is None and not PYDANTIC_V2:
             response_model = create_model(  # type: ignore[call-overload]
@@ -167,8 +188,10 @@ class _PydanticSerializerWithResponse(_PydanticSerializer):
                 r=(response_type or Any, ...),
             )
 
-            def response_callback(x: Any) -> Any:
+            def validate_response(x: Any) -> Any:
                 return response_model(r=x).r  # type: ignore[attr-defined]
+
+            response_callback = validate_response
 
         assert response_callback
         self.response_callback = response_callback

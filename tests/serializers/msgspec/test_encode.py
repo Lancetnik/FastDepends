@@ -16,6 +16,8 @@ class SimpleStruct(Struct):
     (
         *parametrized,
         *comptex_params,
+        pytest.param([b"\xff"], b'["/w=="]', id="nested-bytes"),
+        pytest.param(bytearray(b"\xff"), b'"/w=="', id="bytearray"),
         pytest.param(
             SimpleStruct(r="hello!"),
             b'{"r":"hello!"}',

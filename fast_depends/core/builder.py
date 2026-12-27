@@ -1,5 +1,14 @@
 import inspect
-from collections.abc import Callable, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterable,
+    AsyncIterator,
+    Callable,
+    Generator,
+    Iterable,
+    Iterator,
+    Sequence,
+)
 from copy import deepcopy
 from typing import (
     TYPE_CHECKING,
@@ -17,7 +26,12 @@ from typing_extensions import (
 
 from fast_depends.dependencies.model import Dependant
 from fast_depends.library import CustomField
-from fast_depends.library.serializer import OptionItem, Serializer, SerializerProto
+from fast_depends.library.serializer import (
+    OptionItem,
+    Serializer,
+    SerializerProto,
+    _ResponseSchemaSerializer,
+)
 from fast_depends.utils import (
     get_typed_signature,
     is_async_gen_callable,
@@ -36,6 +50,15 @@ CUSTOM_ANNOTATIONS = (
     CustomField,
 )
 
+
+_GENERATOR_ANNOTATIONS = (
+    Iterable,
+    Iterator,
+    Generator,
+    AsyncIterable,
+    AsyncIterator,
+    AsyncGenerator,
+)
 
 P = ParamSpec("P")
 T = TypeVar("T")
@@ -65,13 +88,18 @@ def build_call_model(
         )
 
     typed_params, return_annotation = get_typed_signature(call)
+    schema_annotation = return_annotation
     if (is_call_generator := is_gen_callable(call) or is_async_gen_callable(call)) and (
         return_args := get_args(return_annotation)
     ):
-        return_annotation = return_args[0]
-
-    if not serialize_result:
-        return_annotation = inspect.Parameter.empty
+        # Keep the 3.x validator's argument unchanged. Annotated can describe
+        # either the iterator itself or the yielded value (including constraints).
+        base = return_args[0]
+        if get_origin(return_annotation) is not Annotated:
+            schema_annotation = base
+        elif (get_origin(base) or base) in _GENERATOR_ANNOTATIONS:
+            schema_annotation = next(iter(get_args(base)), inspect.Parameter.empty)
+        return_annotation = base
 
     class_fields: list[OptionItem] = []
     dependencies: dict[str, Key] = {}
@@ -247,8 +275,14 @@ def build_call_model(
         serializer = serializer_cls(
             name=name,
             options=class_fields,
-            response_type=return_annotation,
+            response_type=return_annotation
+            if serialize_result
+            else inspect.Parameter.empty,
         )
+        if isinstance(serializer, _ResponseSchemaSerializer) and (
+            not serialize_result or schema_annotation is not return_annotation
+        ):
+            serializer._set_response_annotation(schema_annotation)
 
     solved_extra_dependencies: list[Key] = []
     for dep in extra_dependencies:

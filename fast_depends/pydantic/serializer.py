@@ -7,7 +7,11 @@ from typing import Any
 from pydantic import ValidationError as PValidationError
 
 from fast_depends.exceptions import ValidationError
-from fast_depends.library.serializer import OptionItem, Serializer, SerializerProto
+from fast_depends.library.serializer import (
+    OptionItem,
+    SerializerProto,
+    _ResponseSchemaSerializer,
+)
 from fast_depends.pydantic._compat import (
     PYDANTIC_V2,
     BaseModel,
@@ -19,6 +23,7 @@ from fast_depends.pydantic._compat import (
     get_aliases,
     get_config_base,
     get_model_fields,
+    type_schema,
 )
 
 
@@ -79,7 +84,7 @@ class PydanticSerializer(SerializerProto):
         return dump_json(message)
 
 
-class _PydanticSerializer(Serializer):
+class _PydanticSerializer(_ResponseSchemaSerializer):
     __slots__ = (
         "model",
         "name",
@@ -93,7 +98,7 @@ class _PydanticSerializer(Serializer):
         *,
         name: str,
         options: list[OptionItem],
-        response_type: Any = None,
+        response_type: Any = inspect.Parameter.empty,
         pydantic_config: ConfigDict | None = None,
     ):
         class_options: dict[str, Any] = {
@@ -109,6 +114,9 @@ class _PydanticSerializer(Serializer):
         )
 
         super().__init__(name=name, options=options, response_type=response_type)
+
+    def _type_schema(self, annotation: Any) -> dict[str, Any]:
+        return type_schema(annotation, self.config)
 
     def get_aliases(self) -> tuple[str, ...]:
         return get_aliases(self.model)

@@ -17,7 +17,12 @@ from typing_extensions import (
 
 from fast_depends.dependencies.model import Dependant
 from fast_depends.library import CustomField
-from fast_depends.library.serializer import OptionItem, Serializer, SerializerProto
+from fast_depends.library.serializer import (
+    OptionItem,
+    Serializer,
+    SerializerProto,
+    _ResponseSchemaSerializer,
+)
 from fast_depends.utils import (
     get_typed_signature,
     is_async_gen_callable,
@@ -69,9 +74,6 @@ def build_call_model(
         return_args := get_args(return_annotation)
     ):
         return_annotation = return_args[0]
-
-    if not serialize_result:
-        return_annotation = inspect.Parameter.empty
 
     class_fields: list[OptionItem] = []
     dependencies: dict[str, Key] = {}
@@ -247,8 +249,12 @@ def build_call_model(
         serializer = serializer_cls(
             name=name,
             options=class_fields,
-            response_type=return_annotation,
+            response_type=return_annotation
+            if serialize_result
+            else inspect.Parameter.empty,
         )
+        if not serialize_result and isinstance(serializer, _ResponseSchemaSerializer):
+            serializer._response_schema_type = return_annotation
 
     solved_extra_dependencies: list[Key] = []
     for dep in extra_dependencies:

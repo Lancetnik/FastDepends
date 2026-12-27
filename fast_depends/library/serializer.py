@@ -54,12 +54,40 @@ class Serializer(ABC):
     def get_aliases(self) -> tuple[str, ...]:
         return ()
 
+    def get_response_schema(self) -> dict[str, Any] | None:
+        """Describe the declared result, or return None for an unannotated call.
+
+        Custom serializers can omit schema support.
+        """
+        raise NotImplementedError
+
     @abstractmethod
     def __call__(self, call_kwargs: dict[str, Any]) -> dict[str, Any]:
         raise NotImplementedError
 
     def response(self, value: Any) -> Any:
         return value
+
+
+class _ResponseSchemaSerializer(Serializer):
+    def __init__(self, *, name: str, options: list[OptionItem], response_type: Any):
+        self._response_schema_type = response_type
+        # Keep the 3.x runtime option unchanged for serializers without validation.
+        super().__init__(
+            name=name,
+            options=options,
+            response_type=None
+            if response_type is inspect.Parameter.empty
+            else response_type,
+        )
+
+    def get_response_schema(self) -> dict[str, Any] | None:
+        if self._response_schema_type is inspect.Parameter.empty:
+            return None
+        return self._type_schema(self._response_schema_type)
+
+    @abstractmethod
+    def _type_schema(self, annotation: Any) -> dict[str, Any]: ...
 
 
 class SerializerProto(Protocol):

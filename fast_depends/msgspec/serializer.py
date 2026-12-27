@@ -7,7 +7,11 @@ from typing import Any, TypeVar
 import msgspec
 
 from fast_depends.exceptions import ValidationError
-from fast_depends.library.serializer import OptionItem, Serializer, SerializerProto
+from fast_depends.library.serializer import (
+    OptionItem,
+    SerializerProto,
+    _ResponseSchemaSerializer,
+)
 
 T = TypeVar("T")
 
@@ -66,7 +70,7 @@ class MsgSpecSerializer(SerializerProto):
         return msgspec.json.encode(message)
 
 
-class _MsgSpecSerializer(Serializer):
+class _MsgSpecSerializer(_ResponseSchemaSerializer):
     __slots__ = (
         "aliases",
         "model",
@@ -82,7 +86,7 @@ class _MsgSpecSerializer(Serializer):
         *,
         name: str,
         options: list[OptionItem],
-        response_type: Any = None,
+        response_type: Any = inspect.Parameter.empty,
         dec_hook: Callable[[type[T], Any], T] | None = None,
     ):
         model_options: list[str | tuple[str, type] | tuple[str, type, Any]] = []
@@ -115,6 +119,10 @@ class _MsgSpecSerializer(Serializer):
         self.model = msgspec.defstruct(name, model_options, kw_only=True)
         self.dec_hook = dec_hook
         super().__init__(name=name, options=options, response_type=response_type)
+
+    def _type_schema(self, annotation: Any) -> dict[str, Any]:
+        schema: dict[str, Any] = msgspec.json.schema(annotation)
+        return schema
 
     def get_aliases(self) -> tuple[str, ...]:
         return tuple(self.aliases.values())

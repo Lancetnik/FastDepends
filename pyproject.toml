@@ -17,7 +17,7 @@ license-files = ["LICENSE"]
 
 keywords = ["fastapi", "dependency injection"]
 
-version = "3.0.11"
+version = "3.1.0"
 
 requires-python = ">=3.10"
 

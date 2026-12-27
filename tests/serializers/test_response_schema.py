@@ -1,23 +1,22 @@
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, nullcontext
 from copy import deepcopy
-from inspect import Parameter
+from functools import partial
 from threading import Lock
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import Annotated, Any, NamedTuple
 
 import pytest
-from dirty_equals import IsPartialDict
 
 from fast_depends import Provider, ValidationError, inject
 from fast_depends.core import CallModel, build_call_model
 from fast_depends.library.serializer import SerializerProto
-from tests.marks import HAS_MSGSPEC, HAS_PYDANTIC, msgspec, pydanticV2
+from tests.marks import msgspec, pydanticV2
 
-if TYPE_CHECKING or HAS_PYDANTIC:
-    from fast_depends.pydantic import PydanticSerializer
 
-if TYPE_CHECKING or HAS_MSGSPEC:
-    from fast_depends.msgspec import MsgSpecSerializer
+class Backend(NamedTuple):
+    factory: SerializerProto
+    positive: Any
+    schema_error: type[Exception]
 
 
 @pytest.fixture(
@@ -26,10 +25,31 @@ if TYPE_CHECKING or HAS_MSGSPEC:
         pytest.param("msgspec", marks=msgspec),
     )
 )
-def serializer_factory(request: pytest.FixtureRequest) -> SerializerProto:
+def backend(request: pytest.FixtureRequest) -> Backend:
     if request.param == "pydantic":
-        return PydanticSerializer()
-    return MsgSpecSerializer()
+        from pydantic import Field
+        from pydantic.errors import PydanticInvalidForJsonSchema
+
+        from fast_depends.pydantic import PydanticSerializer
+
+        return Backend(PydanticSerializer(), Field(gt=0), PydanticInvalidForJsonSchema)
+
+    from msgspec import Meta
+
+    from fast_depends.msgspec import MsgSpecSerializer
+
+    return Backend(MsgSpecSerializer(), Meta(gt=0), TypeError)
+
+
+@pytest.fixture
+def build_model(backend: Backend, provider: Provider) -> partial[CallModel]:
+    return partial(
+        build_call_model, dependency_provider=provider, serializer_cls=backend.factory
+    )
+
+
+def run(call: CallModel) -> Any:
+    return inject(serializer_cls=call.serializer_cls)(call.call, model=call)()
 
 
 @pytest.mark.parametrize(
@@ -40,8 +60,7 @@ def serializer_factory(request: pytest.FixtureRequest) -> SerializerProto:
     ),
 )
 def test_inspection_preserves_result_validation(
-    serializer_factory: SerializerProto,
-    provider: Provider,
+    build_model: partial[CallModel],
     serialize_result: bool,
     field_type: Any,
     expected: list[Any],
@@ -52,43 +71,31 @@ def test_inspection_preserves_result_validation(
         calls.append(True)
         return ["1"]  # type: ignore[list-item]
 
-    call = build_call_model(
-        handler,
-        dependency_provider=provider,
-        serializer_cls=serializer_factory,
-        serialize_result=serialize_result,
-    )
+    call = build_model(handler, serialize_result=serialize_result)
     assert call.serializer is not None
 
     schema = call.serializer.get_response_schema()
 
-    assert schema == IsPartialDict(type="array", items={"type": "integer"})
+    assert schema == {"type": "array", "items": {"type": "integer"}}
     assert not calls
     assert call.serializer.response_option["return"].field_type == field_type
-    run = inject(serializer_cls=serializer_factory)(handler, model=call)
-    assert run() == expected
+    assert run(call) == expected
 
 
 @pytest.mark.parametrize(
     "serialize_result", (True, False), ids=("validated", "unchecked")
 )
 def test_unannotated_response(
-    serializer_factory: SerializerProto, provider: Provider, serialize_result: bool
+    build_model: partial[CallModel], serialize_result: bool
 ) -> None:
     def handler():  # type: ignore[no-untyped-def]
         return 5
 
-    call = build_call_model(
-        handler,
-        dependency_provider=provider,
-        serializer_cls=serializer_factory,
-        serialize_result=serialize_result,
-    )
+    call = build_model(handler, serialize_result=serialize_result)
     assert call.serializer is not None
 
     assert call.serializer.get_response_schema() is None
-    run = inject(serializer_cls=serializer_factory)(handler, model=call)
-    assert run() == 5
+    assert run(call) == 5
 
 
 @pytest.mark.parametrize(
@@ -99,32 +106,48 @@ def test_unannotated_response(
     ),
 )
 def test_none_response(
-    serializer_factory: SerializerProto,
-    provider: Provider,
+    build_model: partial[CallModel],
     serialize_result: bool,
     expectation: AbstractContextManager[Any],
 ) -> None:
     def handler() -> None:
         return 5  # type: ignore[return-value]
 
-    call = build_call_model(
-        handler,
-        dependency_provider=provider,
-        serializer_cls=serializer_factory,
-        serialize_result=serialize_result,
-    )
+    call = build_model(handler, serialize_result=serialize_result)
     assert call.serializer is not None
 
-    schema = call.serializer.get_response_schema()
-
-    assert schema == {"type": "null"}
-    run = inject(serializer_cls=serializer_factory)(handler, model=call)
+    assert call.serializer.get_response_schema() == {"type": "null"}
     with expectation:
-        assert run() == 5
+        assert run(call) == 5
+
+
+def test_any_response(backend: Backend) -> None:
+    serializer = backend.factory(name="handler", options=[], response_type=Any)
+
+    assert serializer.get_response_schema() == {}
+
+
+def test_unsupported_response_type(
+    backend: Backend, build_model: partial[CallModel]
+) -> None:
+    class Unsupported:
+        pass
+
+    raw = object()
+
+    def handler() -> Unsupported:
+        return raw  # type: ignore[return-value]
+
+    call = build_model(handler, serialize_result=False)
+    assert call.serializer is not None
+
+    with pytest.raises(backend.schema_error, match="Unsupported"):
+        call.serializer.get_response_schema()
+    assert run(call) is raw
 
 
 def test_decorator_exposes_unchecked_response(
-    serializer_factory: SerializerProto, provider: Provider
+    backend: Backend, provider: Provider
 ) -> None:
     schemas = []
 
@@ -134,7 +157,7 @@ def test_decorator_exposes_unchecked_response(
         return call
 
     decorate = inject(
-        serializer_cls=serializer_factory,
+        serializer_cls=backend.factory,
         dependency_provider=provider,
         cast_result=False,
         wrap_model=inspect_model,
@@ -145,63 +168,78 @@ def test_decorator_exposes_unchecked_response(
         return "1"  # type: ignore[return-value]
 
     @decorate
-    def stream() -> Iterator[int]:
-        yield "1"  # type: ignore[misc]
+    def stream() -> Iterator[str]:
+        yield 2  # type: ignore[misc]
 
-    annotated = decorate(annotated_stream)
+    @decorate
+    def annotated() -> Annotated[Iterator[bool], 42]:
+        yield "false"  # type: ignore[misc]
 
-    assert schemas == [{"type": "integer"}] * 3
+    assert schemas == [{"type": "integer"}, {"type": "string"}, {"type": "boolean"}]
     assert handler() == "1"
-    assert list(stream()) == ["1"]
-    assert list(annotated()) == ["1"]
+    assert list(stream()) == [2]
+    assert list(annotated()) == ["false"]
 
 
-def annotated_stream() -> Annotated[Iterator[int], 42]:
-    yield "1"  # type: ignore[misc]
+def test_annotated_iterator_without_item_type(build_model: partial[CallModel]) -> None:
+    def stream() -> Annotated[Iterator, 42]:  # type: ignore[type-arg]
+        yield iter([1])
+
+    call = build_model(stream)
+    assert call.serializer is not None
+
+    assert call.serializer.get_response_schema() is None
+    assert list(next(run(call))) == [1]
+
+
+def test_annotated_iterator_preserves_3x_validation(
+    build_model: partial[CallModel],
+) -> None:
+    def stream() -> Annotated[Iterator[int], 42]:
+        yield 1
+
+    call = build_model(stream)
+    assert call.serializer is not None
+
+    assert call.serializer.get_response_schema() == {"type": "integer"}
+    # 3.x validates each item against Iterator[int], even though the schema is for int.
+    with pytest.raises(ValidationError):
+        list(run(call))
 
 
 @pytest.mark.parametrize(
-    ("serialize_result", "field_type"),
-    (
-        pytest.param(True, Iterator[int], id="validated"),
-        pytest.param(False, None, id="unchecked"),
-    ),
+    ("serialize_result", "expected"),
+    (pytest.param(True, [1], id="validated"), pytest.param(False, ["1"], id="unchecked")),
 )
-def test_annotated_generator_response(
-    serializer_factory: SerializerProto,
-    provider: Provider,
+def test_annotated_yield_type(
+    backend: Backend,
+    build_model: partial[CallModel],
     serialize_result: bool,
-    field_type: Any,
+    expected: list[Any],
 ) -> None:
-    call = build_call_model(
-        annotated_stream,
-        dependency_provider=provider,
-        serializer_cls=serializer_factory,
-        serialize_result=serialize_result,
-    )
+    # FastDepends also accepts the yielded type directly instead of Iterator[T].
+    def stream() -> Annotated[int, backend.positive]:  # type: ignore[misc]
+        yield "1"  # pyright: ignore[reportReturnType]
+
+    call = build_model(stream, serialize_result=serialize_result)
     assert call.serializer is not None
 
-    schema = call.serializer.get_response_schema()
-
-    assert schema == {"type": "integer"}
-    # The 3.x validator still receives the iterator annotation, not its item type.
-    assert call.serializer.response_option["return"].field_type == field_type
+    assert call.serializer.get_response_schema() == {
+        "type": "integer",
+        "exclusiveMinimum": 0,
+    }
+    assert list(run(call)) == expected
 
 
 def test_copy_preserves_annotation_without_copying_metadata(
-    serializer_factory: SerializerProto, provider: Provider
+    backend: Backend, build_model: partial[CallModel]
 ) -> None:
     lock = Lock()
 
-    def handler() -> Annotated[int, lock]:
+    def handler() -> Annotated[int, lock, backend.positive]:
         raise AssertionError("unreachable")
 
-    call = build_call_model(
-        handler,
-        dependency_provider=provider,
-        serializer_cls=serializer_factory,
-        serialize_result=False,
-    )
+    call = build_model(handler, serialize_result=False)
     assert call.serializer is not None
 
     clone = deepcopy(call)
@@ -209,26 +247,7 @@ def test_copy_preserves_annotation_without_copying_metadata(
     assert clone.serializer is not None
     assert clone.serializer is not call.serializer
     assert clone.serializer.response_option is not call.serializer.response_option
-    assert clone.serializer.get_response_schema() == {"type": "integer"}
-
-
-@pytest.mark.parametrize(
-    ("response_type", "expected"),
-    (
-        pytest.param(Parameter.empty, None, id="unannotated"),
-        pytest.param(None, {"type": "null"}, id="none"),
-        pytest.param(Any, {}, id="any"),
-    ),
-)
-def test_standalone_serializer(
-    serializer_factory: SerializerProto,
-    response_type: Any,
-    expected: dict[str, Any] | None,
-) -> None:
-    serializer = serializer_factory(
-        name="handler", options=[], response_type=response_type
-    )
-
-    schema = serializer.get_response_schema()
-
-    assert schema == expected
+    assert clone.serializer.get_response_schema() == {
+        "type": "integer",
+        "exclusiveMinimum": 0,
+    }

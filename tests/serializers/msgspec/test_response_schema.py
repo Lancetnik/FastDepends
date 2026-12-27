@@ -4,7 +4,7 @@ import msgspec
 import pytest
 from dirty_equals import IsPartialDict
 
-from fast_depends import Provider, inject
+from fast_depends import Provider
 from fast_depends.core import build_call_model
 from fast_depends.msgspec import MsgSpecSerializer
 
@@ -45,28 +45,6 @@ def test_recursive_result(provider: Provider, wrapped: bool) -> None:
             },
         }
     )
-
-
-def test_unsupported_response_type(provider: Provider) -> None:
-    class Unsupported:
-        pass
-
-    def handler() -> Unsupported:
-        return Unsupported()
-
-    factory = MsgSpecSerializer()
-    call = build_call_model(
-        handler,
-        dependency_provider=provider,
-        serializer_cls=factory,
-        serialize_result=False,
-    )
-    assert call.serializer is not None
-
-    with pytest.raises(TypeError):
-        call.serializer.get_response_schema()
-    run = inject(serializer_cls=factory)(handler, model=call)
-    assert isinstance(run(), Unsupported)
 
 
 Payload = NewType("Payload", bytes)

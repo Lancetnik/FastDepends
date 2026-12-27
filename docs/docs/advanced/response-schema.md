@@ -36,7 +36,10 @@ Keep the backend's `$defs` with the schema: even its root
 may be a `$ref`.
 
 * A missing return annotation gives `None`. An explicit `-> None` gives a
-  schema for `null`. For generators the annotation describes the yielded value.
+  schema for `null`.
+* Generator schemas describe one yielded value. FastDepends keeps constraints
+  on `Annotated[int, ...]` and `Iterator[Annotated[int, ...]]`, but not metadata
+  on the iterator itself (`Annotated[Iterator[int], ...]`).
 * `serialize_result=False` (or `cast_result=False` on `inject`) leaves the result
   unchecked. The schema describes the declaration, not a guarantee about the
   returned value. Inspecting it does not enable validation or change encoding.

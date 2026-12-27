@@ -18,7 +18,6 @@ from tests.marks import pydanticV1, pydanticV2
 
 if TYPE_CHECKING or PYDANTIC_V2:
     from pydantic import PlainSerializer, computed_field
-    from pydantic.errors import PydanticInvalidForJsonSchema
 
 
 class User(BaseModel):
@@ -36,7 +35,7 @@ class First(TypedDict):
 
 
 class Second(TypedDict):
-    user_id: Annotated[int, Field(alias="userId")]
+    group_id: Annotated[int, Field(alias="groupId")]
     child: First | None
 
 
@@ -123,12 +122,12 @@ def test_mutually_recursive_definitions() -> None:
     first, second, envelope = schema["prefixItems"]
     nested = resolve(schema, envelope)["properties"]
     assert resolve(schema, first) == recursive_record("user_id", second)
-    assert resolve(schema, second) == recursive_record("user_id", first)
+    assert resolve(schema, second) == recursive_record("group_id", first)
     assert resolve(schema, nested["first"]) == recursive_record(
         "userId", nested["second"]
     )
     assert resolve(schema, nested["second"]) == recursive_record(
-        "userId", nested["first"]
+        "groupId", nested["first"]
     )
 
 
@@ -143,7 +142,18 @@ def recursive_record(key: str, child: dict[str, str]) -> IsPartialDict:
 
 
 @pydanticV2
-def test_generic_encoding_ignores_annotation_only_serializer() -> None:
+def test_generic_encoding_ignores_root_serializer() -> None:
+    annotation = Annotated[int, PlainSerializer(lambda x: str(x), return_type=str)]
+    serializer = PydanticSerializer()(
+        name="handler", options=[], response_type=annotation
+    )
+
+    assert serializer.get_response_schema() == {"type": "integer"}
+    assert PydanticSerializer.encode(serializer.response(1)) == b"1"
+
+
+@pydanticV2
+def test_generic_encoding_ignores_field_serializer() -> None:
     @dataclass
     class Result:
         value: Annotated[int, PlainSerializer(lambda x: str(x), return_type=str)]
@@ -180,29 +190,6 @@ def test_model_retains_its_own_serializers() -> None:
         "value": "1",
         "twice": 2,
     }
-
-
-@pydanticV2
-def test_unsupported_response_type(provider: Provider) -> None:
-    class Unsupported:
-        pass
-
-    def handler() -> Unsupported:
-        return Unsupported()
-
-    factory = PydanticSerializer()
-    call = build_call_model(
-        handler,
-        dependency_provider=provider,
-        serializer_cls=factory,
-        serialize_result=False,
-    )
-    assert call.serializer is not None
-
-    with pytest.raises(PydanticInvalidForJsonSchema):
-        call.serializer.get_response_schema()
-    run = inject(serializer_cls=factory)(handler, model=call)
-    assert isinstance(run(), Unsupported)
 
 
 @pydanticV2
@@ -281,24 +268,33 @@ class TestGenericEncoding:
     )
 
     @pytest.mark.parametrize(
-        ("value", "expected_format"),
+        ("value", "expected_format", "encoded"),
         (
-            pytest.param(timedelta(seconds=90), "duration", id="timedelta"),
+            pytest.param(timedelta(seconds=30), "duration", "PT30S", id="timedelta"),
             pytest.param(
-                datetime(2021, 1, 1, tzinfo=timezone.utc), "date-time", id="datetime"
+                datetime(2021, 1, 1, tzinfo=timezone.utc),
+                "date-time",
+                "2021-01-01T00:00:00Z",
+                id="datetime",
             ),
-            pytest.param(b"ab", "binary", id="bytes"),
         ),
     )
     def test_ignores_validator_json_config(
-        self, value: Any, expected_format: str
+        self, value: datetime | timedelta, expected_format: str, encoded: str
     ) -> None:
         serializer = self.factory(name="handler", options=[], response_type=type(value))
 
         schema = serializer.get_response_schema()
 
         assert schema == {"type": "string", "format": expected_format}
-        assert isinstance(json.loads(self.factory.encode([value]))[0], str)
+        assert json.loads(self.factory.encode(value)) == encoded
+        assert json.loads(self.factory.encode([value])) == [encoded]
+
+    def test_raw_bytes(self) -> None:
+        serializer = self.factory(name="handler", options=[], response_type=bytes)
+
+        assert serializer.get_response_schema() == {"type": "string", "format": "binary"}
+        assert self.factory.encode(b"ab") == b"ab"
 
     def test_nested_bytes(self) -> None:
         serializer = self.factory(name="handler", options=[], response_type=list[bytes])
@@ -310,7 +306,6 @@ class TestGenericEncoding:
             "items": {"type": "string", "format": "binary"},
         }
         assert self.factory.encode([b"ab"]) == b'["ab"]'
-        assert self.factory.encode(b"ab") == b"ab"
 
 
 @pydanticV2

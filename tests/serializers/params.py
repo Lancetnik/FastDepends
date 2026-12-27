@@ -18,8 +18,8 @@ parametrized = (
         id="str",
     ),
     pytest.param(
-        b"hello",
-        b"hello",
+        b"\xff",
+        b"\xff",
         id="bytes",
     ),
     pytest.param(

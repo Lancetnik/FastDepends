@@ -1,5 +1,14 @@
 import inspect
-from collections.abc import Callable, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterable,
+    AsyncIterator,
+    Callable,
+    Generator,
+    Iterable,
+    Iterator,
+    Sequence,
+)
 from copy import deepcopy
 from typing import (
     TYPE_CHECKING,
@@ -42,6 +51,15 @@ CUSTOM_ANNOTATIONS = (
 )
 
 
+_GENERATOR_ANNOTATIONS = (
+    Iterable,
+    Iterator,
+    Generator,
+    AsyncIterable,
+    AsyncIterator,
+    AsyncGenerator,
+)
+
 P = ParamSpec("P")
 T = TypeVar("T")
 
@@ -74,15 +92,14 @@ def build_call_model(
     if (is_call_generator := is_gen_callable(call) or is_async_gen_callable(call)) and (
         return_args := get_args(return_annotation)
     ):
-        # Keep the 3.x validator's argument unchanged. Metadata on an iterator
-        # describes the container, not the individual values it yields.
-        if get_origin(return_annotation) is Annotated:
-            schema_annotation = next(
-                iter(get_args(return_args[0])), inspect.Parameter.empty
-            )
-        else:
-            schema_annotation = return_args[0]
-        return_annotation = return_args[0]
+        # Keep the 3.x validator's argument unchanged. Annotated can describe
+        # either the iterator itself or the yielded value (including constraints).
+        base = return_args[0]
+        if get_origin(return_annotation) is not Annotated:
+            schema_annotation = base
+        elif (get_origin(base) or base) in _GENERATOR_ANNOTATIONS:
+            schema_annotation = next(iter(get_args(base)), inspect.Parameter.empty)
+        return_annotation = base
 
     class_fields: list[OptionItem] = []
     dependencies: dict[str, Key] = {}

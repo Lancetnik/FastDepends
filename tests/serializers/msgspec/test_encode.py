@@ -1,12 +1,10 @@
-from typing import Any, NewType
+from typing import Any
 
 import pytest
 from msgspec import Struct
 
 from fast_depends.msgspec.serializer import MsgSpecSerializer
 from tests.serializers.params import comptex_params, parametrized
-
-Payload = NewType("Payload", bytes)
 
 
 class SimpleStruct(Struct):
@@ -18,8 +16,7 @@ class SimpleStruct(Struct):
     (
         *parametrized,
         *comptex_params,
-        pytest.param(Payload(b"\xff"), b"\xff", id="newtype"),
-        pytest.param([Payload(b"\xff")], b'["/w=="]', id="nested-newtype"),
+        pytest.param([b"\xff"], b'["/w=="]', id="nested-bytes"),
         pytest.param(bytearray(b"\xff"), b'"/w=="', id="bytearray"),
         pytest.param(
             SimpleStruct(r="hello!"),

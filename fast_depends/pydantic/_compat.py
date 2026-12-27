@@ -190,9 +190,6 @@ if TYPE_CHECKING or PYDANTIC_V2:
         return to_json(data)
 
 else:
-    from dataclasses import is_dataclass
-    from typing import Annotated, TypeVar, get_args, get_origin, get_type_hints
-    from typing_extensions import is_typeddict
     from pydantic.config import get_config, ConfigDict, BaseConfig
     from pydantic.fields import ModelField, FieldInfo
     from pydantic.json import pydantic_encoder
@@ -205,44 +202,6 @@ else:
 
     def model_schema(model: type[BaseModel]) -> dict[str, Any]:
         return model.schema()
-
-    def _check_dataclasses(annotation: Any, seen: set[int]) -> None:
-        # V1 installs validators on the original stdlib dataclass (including
-        # its __init__) even for a throwaway model. Never mutate user classes
-        # for inspection, not even temporarily or through a nested field.
-        if id(annotation) in seen:
-            return
-        seen.add(id(annotation))
-        if is_dataclass(annotation) and not hasattr(annotation, "__pydantic_model__"):
-            raise TypeError(
-                "Pydantic v1 cannot safely inspect stdlib dataclass responses"
-            )
-        if isinstance(annotation, TypeVar):
-            args = annotation.__constraints__ or (annotation.__bound__,)
-        elif hasattr(annotation, "__supertype__"):
-            args = (annotation.__supertype__,)
-        elif is_typeddict(annotation) or (
-            isinstance(annotation, type)
-            and issubclass(annotation, tuple)
-            and hasattr(annotation, "_fields")
-        ):
-            args = tuple(get_type_hints(annotation).values())
-        elif get_origin(annotation) is Annotated:
-            args = get_args(annotation)[:1]
-        else:
-            args = get_args(annotation)
-        for arg in args:
-            _check_dataclasses(arg, seen)
-
-    def type_schema(annotation: Any, config: type[BaseConfig]) -> dict[str, Any]:  # type: ignore[misc]
-        _check_dataclasses(annotation, set())
-        model: type[BaseModel] = create_model(  # type: ignore[call-overload]
-            "ResponseModel",
-            __config__=config,
-            __root__=(type(None) if annotation is None else annotation, ...),
-        )
-        # pydantic_encoder uses field names when encoding model instances.
-        return model.schema(by_alias=False)
 
     def get_aliases(model: type[BaseModel]) -> tuple[str, ...]:
         return tuple(f.alias or name for name, f in model.__fields__.items())

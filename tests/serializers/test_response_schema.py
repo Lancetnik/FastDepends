@@ -11,12 +11,12 @@ from fast_depends import Provider, ValidationError, inject
 from fast_depends.core import CallModel, build_call_model
 from fast_depends.library.serializer import SerializerProto
 from tests.library.test_serializer import EchoSerializerFactory
-from tests.marks import HAS_PYDANTIC, msgspec, pydantic
+from tests.marks import HAS_PYDANTIC, msgspec, pydanticV2
 
 
 @pytest.fixture(
     params=(
-        pytest.param("pydantic", marks=pydantic),
+        pytest.param("pydantic", marks=pydanticV2),
         pytest.param("msgspec", marks=msgspec),
     )
 )
@@ -78,14 +78,8 @@ def test_missing_and_explicit_none(factory: SerializerProto, validate: bool) -> 
         return inject(serializer_cls=factory)(fn, model=call)()
 
     assert inspect_and_run(unknown, None) == 5
-    legacy_none = False
-    if HAS_PYDANTIC:
-        from fast_depends.pydantic import PydanticSerializer
-        from fast_depends.pydantic._compat import PYDANTIC_V2
-
-        legacy_none = isinstance(factory, PydanticSerializer) and not PYDANTIC_V2
     null = IsPartialDict(type="null")
-    if validate and not legacy_none:
+    if validate:
         with pytest.raises(ValidationError):
             inspect_and_run(nothing, null)
     else:
@@ -111,13 +105,34 @@ def test_decorator_inspects_unchecked_results(factory: SerializerProto) -> None:
     def stream() -> Iterator[int]:
         yield raw
 
-    @decorate
-    def annotated() -> Annotated[Iterator[int], 42]:
+    assert schemas == [IsPartialDict(type="integer")] * 2
+    assert handler() == "1"
+    assert list(stream()) == ["1"]
+
+
+@pytest.mark.parametrize("validate", [True, False])
+def test_annotated_generator_describes_yielded_values(
+    factory: SerializerProto, validate: bool
+) -> None:
+    raw: Any = "1"
+
+    def stream() -> Annotated[Iterator[int], 42]:
         yield raw
 
-    assert schemas == [IsPartialDict(type="integer")] * 3
-    assert handler() == "1"
-    assert list(stream()) == list(annotated()) == ["1"]
+    call = build_call_model(
+        stream,
+        dependency_provider=Provider(),
+        serializer_cls=factory,
+        serialize_result=validate,
+    )
+    assert call.serializer is not None
+    assert call.serializer.get_response_schema() == {"type": "integer"}
+    if validate:
+        # The 3.x validator still receives the iterator annotation, not its item type.
+        assert call.serializer.response_option["return"].field_type == Iterator[int]
+    else:
+        run = inject(serializer_cls=factory)(stream, model=call)
+        assert list(run()) == ["1"]
 
 
 def test_copy_preserves_annotation_without_copying_metadata(

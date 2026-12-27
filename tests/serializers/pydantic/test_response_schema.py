@@ -1,13 +1,14 @@
 import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Annotated, Any, NewType, TypeVar
+from inspect import Parameter
+from typing import TYPE_CHECKING, Annotated, Any
 
 import pytest
 from pydantic import BaseModel, Field
 from typing_extensions import TypeAliasType, TypedDict
 
-from fast_depends import Provider
+from fast_depends import Provider, ValidationError, inject
 from fast_depends.core import build_call_model
 from fast_depends.pydantic import PydanticSerializer
 from fast_depends.pydantic._compat import PYDANTIC_V2
@@ -21,6 +22,7 @@ class User(BaseModel):
     user_id: int = Field(alias="userId")
 
 
+@pydanticV2
 @pytest.mark.parametrize("wrapped", [True, False])
 def test_nested_model_alias(wrapped: bool) -> None:
     def handler() -> list[User]:
@@ -36,12 +38,10 @@ def test_nested_model_alias(wrapped: bool) -> None:
     assert call.serializer is not None
     schema = call.serializer.get_response_schema()
     assert schema is not None
-    key = "$defs" if PYDANTIC_V2 else "definitions"
-    assert schema["items"] == {"$ref": f"#/{key}/User"}
+    assert schema["items"] == {"$ref": "#/$defs/User"}
     encoded = json.loads(factory.encode(User(userId=1)))
-    expected = ["userId" if PYDANTIC_V2 else "user_id"]
-    assert schema[key]["User"]["required"] == list(encoded) == expected
-    assert list(schema[key]["User"]["properties"]) == expected
+    user = schema["$defs"]["User"]
+    assert user["required"] == list(user["properties"]) == list(encoded) == ["userId"]
 
 
 class Record(TypedDict):
@@ -150,51 +150,88 @@ def test_mutually_recursive_definitions() -> None:
 
 
 @pydanticV1
-def test_inspecting_dataclasses_never_changes_their_constructor() -> None:
-    @dataclass(init=False)
+@pytest.mark.parametrize("annotation", [Parameter.empty, int])
+def test_v1_response_schema_is_unsupported(annotation: Any) -> None:
+    serializer = PydanticSerializer()(name="test", options=[], response_type=annotation)
+    with pytest.raises(NotImplementedError, match="Pydantic v2 or Msgspec"):
+        serializer.get_response_schema()
+    assert serializer.response("1") == (1 if annotation is int else "1")
+
+
+@pydanticV1
+def test_v1_inspection_does_not_modify_dataclasses() -> None:
+    @dataclass
     class Result:
         value: int
 
-        def __init__(self, *, raw: str):
-            self.value = int(raw)
-
-    @dataclass
-    class Plain:
-        value: int
-
-    class Envelope(TypedDict):
-        first: int
-        second: int
-        result: Result
-
-    def handler() -> Result:
-        return Result(raw="42")
+    def handler() -> list[Result]:
+        return [Result(42)]
 
     original = Result.__init__
-    assert handler().value == 42
-    for annotation in (
-        Result,
-        Plain,
-        list[Result],
-        Envelope,
-        Annotated[Result, 42],
-        TypeVar("T", bound=Result),
-        NewType("Alias", Result),
-    ):
-        handler.__annotations__["return"] = annotation
-        call = build_call_model(
-            handler,
-            dependency_provider=Provider(),
-            serializer_cls=PydanticSerializer(),
-            serialize_result=False,
-        )
-        assert call.serializer is not None
-        with pytest.raises(TypeError, match="stdlib dataclass"):
-            call.serializer.get_response_schema()
-        assert Result.__init__ is original
-        assert handler().value == 42
-        with pytest.raises(TypeError, match="unexpected keyword"):
-            Plain(1, extra=True)  # type: ignore[call-arg]
+    factory = PydanticSerializer()
+    call = build_call_model(
+        handler,
+        dependency_provider=Provider(),
+        serializer_cls=factory,
+        serialize_result=False,
+    )
+    assert call.serializer is not None
+    with pytest.raises(NotImplementedError, match="Pydantic v2 or Msgspec"):
+        call.serializer.get_response_schema()
+    assert Result.__init__ is original
+    assert inject(serializer_cls=factory)(handler, model=call)() == [Result(42)]
+
+
+@pydanticV2
+def test_unchecked_result_adapter_is_lazy() -> None:
+    calls = 0
+
+    class Result(int):
+        @classmethod
+        def __get_pydantic_core_schema__(cls, source: Any, handler: Any) -> Any:
+            nonlocal calls
+            calls += 1
+            return handler(int)
+
+    def handler() -> Result:
+        return Result(42)
+
+    factory = PydanticSerializer()
+    call = build_call_model(
+        handler,
+        dependency_provider=Provider(),
+        serializer_cls=factory,
+        serialize_result=False,
+    )
+    assert calls == 0
+    assert inject(serializer_cls=factory)(handler, model=call)() == 42
+    assert calls == 0
+    assert call.serializer is not None
+    assert call.serializer.get_response_schema() == {"type": "integer"}
+    assert calls == 1
+
+
+@pydanticV2
+@pytest.mark.parametrize("validate", [True, False])
+def test_inspection_preserves_strict_validation(validate: bool) -> None:
+    def handler() -> int:
+        return "1"  # type: ignore[return-value]
+
+    factory = PydanticSerializer(pydantic_config={"strict": True})
+    call = build_call_model(
+        handler,
+        dependency_provider=Provider(),
+        serializer_cls=factory,
+        serialize_result=validate,
+    )
+    assert call.serializer is not None
+    assert call.serializer.get_response_schema() == {"type": "integer"}
+    run = inject(serializer_cls=factory)(handler, model=call)
+    if validate:
+        with pytest.raises(ValidationError):
+            run()
+    else:
+        assert run() == "1"
 
 
 @pydanticV2

@@ -25,7 +25,6 @@ from fast_depends.pydantic._compat import (
     get_config_base,
     get_model_fields,
     get_type_adapter,
-    type_schema,
 )
 from fast_depends.pydantic._compat import (
     PydanticUserError as PydanticUserError,
@@ -123,7 +122,16 @@ class _PydanticSerializer(_ResponseSchemaSerializer):
 
         super().__init__(name=name, options=options, response_type=response_type)
 
+    def get_response_schema(self) -> dict[str, Any] | None:
+        if not PYDANTIC_V2:
+            raise NotImplementedError(
+                "Response schema generation requires Pydantic v2 or Msgspec."
+            )
+        return super().get_response_schema()
+
     def _type_schema(self, annotation: Any) -> dict[str, Any]:
+        from fast_depends.pydantic._compat import type_schema
+
         return type_schema(annotation, self.config)
 
     def get_aliases(self) -> tuple[str, ...]:

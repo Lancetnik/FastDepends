@@ -3,7 +3,7 @@ import re
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from types import UnionType
-from typing import Annotated, Any, TypeVar, Union, get_args, get_origin
+from typing import Annotated, Any, NewType, TypeVar, Union, get_args, get_origin
 
 import msgspec
 
@@ -77,9 +77,14 @@ class MsgSpecSerializer(SerializerProto):
 def _raw_bytes_schema(annotation: Any, schema: dict[str, Any]) -> None:
     # Only root bytes bypass JSON encoding. Nested bytes and bytearray still
     # use Msgspec's base64 representation, including its length constraints.
-    base, *metadata = (
-        get_args(annotation) if get_origin(annotation) is Annotated else (annotation,)
-    )
+    base = annotation
+    metadata = []
+    while isinstance(base, NewType) or get_origin(base) is Annotated:
+        if isinstance(base, NewType):
+            base = base.__supertype__
+        else:
+            base, *extras = get_args(base)
+            metadata.extend(extras)
     if get_origin(base) in (Union, UnionType):
         for member in get_args(base):
             _raw_bytes_schema(member, schema)

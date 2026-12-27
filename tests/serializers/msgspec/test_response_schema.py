@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, NewType
 
 import msgspec
 import pytest
@@ -33,12 +33,19 @@ def test_recursive_result(wrapped: bool) -> None:
     assert node["properties"]["children"]["items"] == {"$ref": schema["$ref"]}
 
 
+Payload = NewType("Payload", bytes)
+
+
 def test_only_top_level_bytes_bypass_json() -> None:
     factory = MsgSpecSerializer()
     raw = {"type": "string", "format": "binary"}
     encoded = {"type": "string", "contentEncoding": "base64"}
     for tp, expected in (
         (bytes, raw),
+        (Payload, raw),
+        (Payload | None, {"anyOf": [raw, {"type": "null"}]}),
+        (Annotated[Payload, msgspec.Meta(min_length=2)], {**raw, "minLength": 2}),
+        (list[Payload], {"type": "array", "items": encoded}),
         (bytearray, encoded),
         (bytes | list[bytes], {"anyOf": [raw, {"type": "array", "items": encoded}]}),
         (Annotated[bytes | None, 42], {"anyOf": [raw, {"type": "null"}]}),
@@ -54,8 +61,8 @@ def test_only_top_level_bytes_bypass_json() -> None:
     ):
         serializer = factory(name="test", options=[], response_type=tp)
         assert serializer.get_response_schema() == expected
-    assert factory.encode(b"\xff") == b"\xff"
-    assert factory.encode([b"\xff"]) == b'["/w=="]'
+    assert factory.encode(Payload(b"\xff")) == b"\xff"
+    assert factory.encode([Payload(b"\xff")]) == b'["/w=="]'
     assert factory.encode(bytearray(b"\xff")) == b'"/w=="'
 
 
